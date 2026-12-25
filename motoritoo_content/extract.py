@@ -41,11 +41,16 @@ def safe_image(u):
 
 def images_of(data, listing):
     found = {}
+    low = {}
     def add(u):
         if safe_image(u):
             p = urlparse(u)
-            # Ignore exact path duplicates while preserving signed query strings.
-            found.setdefault((p.hostname, p.path), u)
+            # Divar uses the same UUID filename for WebP, JPEG and thumbnail variants.
+            name = p.path.rsplit("/", 1)[-1]
+            uuid = re.fullmatch(r"([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\.(?:jpg|jpeg|webp|png|avif)", name, re.I)
+            key = ("photo", uuid.group(1).lower()) if uuid else (p.hostname, p.path)
+            target = low if "thumbnail" in p.path.lower() else found
+            target.setdefault(key, u)
     def visit(obj):
         if isinstance(obj, str): add(obj)
         elif isinstance(obj, list):
@@ -61,8 +66,9 @@ def images_of(data, listing):
         if any(x in wt for x in ("image", "gallery", "photo")) and not any(x in wt for x in ("icon", "avatar", "logo")):
             visit(node.get("data") or node)
     for u in base._extract_images(data): add(u)
-    if not found: add(listing.get("thumb"))
-    return list(found.values())[:40]
+    if not found and not low: add(listing.get("thumb"))
+    # A thumbnail is only a fallback if no full-size image is available.
+    return list((found or low).values())[:40]
 
 def extract_specs(data):
     specs = {}
@@ -126,9 +132,9 @@ FAMILIES = [
     ("NMAX", r"\bn\s*max\b|ان\s*مکس"), ("PCX", r"\bpcx\b|پی\s*سی\s*ایکس"),
     ("ADV", r"\badv\b|ای\s*دی\s*وی"), ("Aerox", r"aerox|ایروکس|آیروکس"),
     ("Vespa", r"vespa|وسپا"), ("Click", r"\bclick\b|کلیک"),
-    ("Benelli", r"benelli|بنلی"), ("Duke", r"duke|دوک"), ("Galaxy", r"galaxy|گالکسی"),
+    ("CFMOTO", r"cf\s*250|cfmoto|سی\s*اف\s*موتو|سی\s*اف\s*250"), ("Keeway", r"keeway|کی\s*وی|کیوی"), ("Benelli", r"benelli|بنلی"), ("Duke", r"duke|دوک"), ("Galaxy", r"galaxy|گالکسی"),
     ("Pulsar", r"pulsar|پالس"), ("Apache", r"apache|آپاچی|اپاچی"),
-    ("CG/طرح هوندا", r"\bcg\b|طرح\s*هوندا|هوندا\s*125"),
+    ("CG/طرح هوندا", r"\bcg\b|طرح\s*هوندا|ه[و]?ندا\s*(?:125|150)|عرشیا\s*150"),
     ("YBR", r"\bybr\b"), ("XMAX", r"x\s*max|ایکس\s*مکس"),
     ("FZ", r"\bfz\b|اف\s*زد"), ("Vario", r"vario|واریو"),
 ]
@@ -198,10 +204,14 @@ def parse_detail(data, listing, city_code, now):
         "city":city or ("تهران" if city_code==1 else None),"district":district or None,
         "color_raw":spec(specs,"رنگ") or None,"engine_capacity_raw":displacement or None,
         "body_condition_raw":spec(specs,"وضعیت بدنه","بدنه") or None,
-        "engine_condition_raw":spec(specs,"وضعیت انجین","وضعیت موتور","وضعیت فنی") or None,
+        "engine_condition_raw":spec(specs,"وضعیت انجین","وضعیت موتور","وضعیت فنی","وضعیت فنی موتور") or None,
         "gearbox_raw":spec(specs,"گیربکس","نوع گیربکس") or None,
+        "clutch_raw":spec(specs,"نوع کلاچ") or None,
+        "start_raw":spec(specs,"نوع استارت") or None,
+        "brand_model_raw":spec(specs,"برند و مدل") or None,
+        "exchange_raw":spec(specs,"مایل به معاوضه") or None,
         "insurance_raw":spec(specs,"بیمه","مهلت بیمه","بیمه شخص ثالث") or None,
-        "documents_raw":spec(specs,"مدارک","وضعیت سند","سند") or None,
+        "documents_raw":spec(specs,"مدارک","وضعیت سند","سند","وضعیت سند و مدارک") or None,
         "seller_type_raw":spec(specs,"نوع فروشنده") or None,
         "description_mentions":tags, "image_urls":images_of(data,listing),
         "observed_at":now, "source":"divar_public_listing", "status":"observed",
