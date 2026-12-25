@@ -1,0 +1,108 @@
+name: Motoritoo - Content Data
+
+on:
+  schedule:
+    # 08:05, 14:05, 20:05 Iran (UTC+03:30). Runs may start late.
+    - cron: "35 4,10,16 * * *"
+  workflow_dispatch:
+    inputs:
+      cities:
+        description: "Confirmed Divar city IDs, comma separated (1 = Tehran)"
+        default: "1"
+        type: string
+      max_details:
+        description: "Maximum listing detail candidates per run (1-200)"
+        default: "100"
+        type: string
+      pages:
+        description: "Search pages per city (1-10)"
+        default: "8"
+        type: string
+      media_mb:
+        description: "Maximum total MB of downloaded sample photographs; 0 = URLs only"
+        default: "12"
+        type: string
+      fresh_start:
+        description: "Start a new archive if prior state is unavailable (use only deliberately)"
+        default: false
+        type: boolean
+
+# Read-only source access: no pushes and no Telegram secret access.
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: motoritoo-content-data-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install existing dependencies
+        run: pip install -r requirements.txt
+      - name: Restore previous archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FRESH_START: ${{ inputs.fresh_start || false }}
+          CURRENT_RUN: ${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p content_state
+          if [[ "$FRESH_START" == "true" ]]; then
+            echo "Explicit fresh start"
+            exit 0
+          fi
+          runs="$(gh run list --workflow content-data.yml --branch "$GITHUB_REF_NAME" --status completed --limit 25 --json databaseId --jq '.[].databaseId')"
+          tried=0
+          for run in $runs; do
+            [[ "$run" == "$CURRENT_RUN" ]] && continue
+            tried=1
+            if gh run download "$run" --name motoritoo-state --dir content_state; then
+              if [[ -s content_state/state.json.gz ]]; then
+                gzip -t content_state/state.json.gz
+                echo "Restored archive from run $run"
+                exit 0
+              fi
+            fi
+            rm -f content_state/state.json.gz
+          done
+          if [[ "$tried" == 1 ]]; then
+            echo "::error::Previous runs exist but state is unavailable. Download/restore a backup or intentionally select fresh_start."
+            exit 1
+          fi
+          echo "First collection: empty archive."
+      - name: Collect
+        env:
+          CITY_CODES: ${{ inputs.cities || vars.CONTENT_CITY_CODES || '1' }}
+          MAX_DETAILS: ${{ inputs.max_details || vars.CONTENT_MAX_DETAILS || '100' }}
+          MAX_PAGES: ${{ inputs.pages || vars.CONTENT_MAX_PAGES || '8' }}
+          MEDIA_MB: ${{ inputs.media_mb || vars.CONTENT_MEDIA_MB || '12' }}
+        run: |
+          python -m motoritoo_content.collect --cities "$CITY_CODES" --max-details "$MAX_DETAILS" --pages "$MAX_PAGES" --media-mb "$MEDIA_MB" --refresh 15
+      - name: Save archive for next run
+        if: ${{ always() && hashFiles('content_state/state.json.gz') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: motoritoo-state
+          path: content_state/state.json.gz
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+      - name: Upload ready-to-use content data
+        if: ${{ always() && hashFiles('content_export/summary.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: motoritoo-content-data
+          path: content_export/
+          retention-days: 3
+          if-no-files-found: error
+          compression-level: 5
+          overwrite: true
